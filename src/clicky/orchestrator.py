@@ -27,6 +27,7 @@ class Orchestrator:
         max_concurrency: int = 4,
     ) -> None:
         self.store = store or Store()
+        self.store.reconcile_interrupted()
         self.llm = llm or build_client()
         self.max_concurrency = max_concurrency
         self._sem: asyncio.Semaphore | None = None
@@ -75,8 +76,9 @@ class Orchestrator:
 
     # -- internals --------------------------------------------------------- #
     def _on_update(self, record: AgentRecord) -> None:
-        # Called from the agent's worker thread; only touch thread-safe state.
+        # Persist each step so logs survive an unexpected daemon exit.
         self.store.put(record)
+        self.store.save()
 
     async def _run_agent(self, agent: Agent) -> None:
         record = agent.record

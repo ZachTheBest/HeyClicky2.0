@@ -6,3 +6,5 @@ dist/
 .venv/
 venv/
 .clicky/
+.clicky-test/
+.env

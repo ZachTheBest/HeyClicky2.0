@@ -6,7 +6,7 @@ import json
 import threading
 from pathlib import Path
 
-from .models import AgentRecord
+from .models import AgentRecord, AgentStatus
 from .paths import state_path
 
 
@@ -40,6 +40,18 @@ class Store:
             tmp = self._path.with_suffix(".tmp")
             tmp.write_text(json.dumps(payload, indent=2))
             tmp.replace(self._path)
+
+    def reconcile_interrupted(self) -> int:
+        """Mark work left active by an earlier daemon as stopped."""
+        changed = 0
+        for record in self._agents.values():
+            if record.status in (AgentStatus.PENDING, AgentStatus.RUNNING):
+                record.set_status(AgentStatus.STOPPED)
+                record.add_log("info", "Stopped because the daemon restarted.")
+                changed += 1
+        if changed:
+            self.save()
+        return changed
 
     def put(self, record: AgentRecord) -> None:
         with self._lock:

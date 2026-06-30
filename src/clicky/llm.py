@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import json
 import os
+import urllib.error
+import urllib.request
+import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -30,6 +33,7 @@ class ToolCall:
     id: str
     name: str
     arguments: dict[str, Any]
+    thought_signature: str | None = None
 
 
 @dataclass
@@ -58,16 +62,142 @@ class LLMClient:
 
 
 # --------------------------------------------------------------------------- #
+# Gemini
+# --------------------------------------------------------------------------- #
+class GeminiClient(LLMClient):
+    """Gemini generateContent client using the standard library only."""
+
+    name = "gemini"
+
+    def __init__(self, model: str | None = None, timeout: float = 120.0) -> None:
+        self._api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+        if not self._api_key:
+            raise RuntimeError("GEMINI_API_KEY is required for the Gemini backend")
+        self._model = model or os.environ.get("GEMINI_MODEL", "gemini-3.5-flash")
+        self._base_url = os.environ.get(
+            "GEMINI_API_BASE", "https://generativelanguage.googleapis.com/v1beta"
+        ).rstrip("/")
+        self._timeout = timeout
+
+    def complete(self, messages: list[Message], tools: list[ToolSpec]) -> Completion:
+        system = "\n\n".join(m.content for m in messages if m.role == "system")
+        call_names = {
+            call.id: call.name
+            for message in messages
+            for call in message.tool_calls
+        }
+        contents: list[dict[str, Any]] = []
+        for message in messages:
+            if message.role == "system":
+                continue
+            if message.role == "tool":
+                name = call_names.get(message.tool_call_id or "")
+                if not name:
+                    raise RuntimeError("Gemini tool response has no matching function call")
+                response: dict[str, Any] = {"output": message.content}
+                function_response: dict[str, Any] = {"name": name, "response": response}
+                if message.tool_call_id:
+                    function_response["id"] = message.tool_call_id
+                contents.append(
+                    {"role": "user", "parts": [{"functionResponse": function_response}]}
+                )
+                continue
+
+            parts: list[dict[str, Any]] = []
+            if message.content:
+                parts.append({"text": message.content})
+            for call in message.tool_calls:
+                function_call: dict[str, Any] = {
+                    "name": call.name,
+                    "args": call.arguments,
+                }
+                if call.id:
+                    function_call["id"] = call.id
+                call_part: dict[str, Any] = {"functionCall": function_call}
+                if call.thought_signature:
+                    call_part["thoughtSignature"] = call.thought_signature
+                parts.append(call_part)
+            if parts:
+                contents.append(
+                    {"role": "model" if message.role == "assistant" else "user", "parts": parts}
+                )
+
+        payload: dict[str, Any] = {
+            "contents": contents,
+            "tools": [
+                {
+                    "functionDeclarations": [
+                        {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.parameters,
+                        }
+                        for tool in tools
+                    ]
+                }
+            ],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 4096},
+        }
+        if system:
+            payload["systemInstruction"] = {"parts": [{"text": system}]}
+
+        url = f"{self._base_url}/models/{self._model}:generateContent"
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": self._api_key,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self._timeout) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace")
+            try:
+                detail = json.loads(detail).get("error", {}).get("message", detail)
+            except json.JSONDecodeError:
+                pass
+            raise RuntimeError(f"Gemini API error ({exc.code}): {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"Gemini connection error: {exc.reason}") from exc
+
+        candidates = body.get("candidates") or []
+        if not candidates:
+            feedback = body.get("promptFeedback", {})
+            raise RuntimeError(f"Gemini returned no candidates: {feedback}")
+
+        text_parts: list[str] = []
+        calls: list[ToolCall] = []
+        for part in candidates[0].get("content", {}).get("parts", []):
+            if "text" in part and not part.get("thought"):
+                text_parts.append(part["text"])
+            function_call = part.get("functionCall")
+            if function_call:
+                calls.append(
+                    ToolCall(
+                        id=function_call.get("id") or f"gem_{uuid.uuid4().hex[:12]}",
+                        name=function_call["name"],
+                        arguments=dict(function_call.get("args") or {}),
+                        thought_signature=part.get("thoughtSignature"),
+                    )
+                )
+        return Completion(text="".join(text_parts), tool_calls=calls)
+
+
+# --------------------------------------------------------------------------- #
 # Anthropic
 # --------------------------------------------------------------------------- #
 class AnthropicClient(LLMClient):
     name = "anthropic"
 
-    def __init__(self, model: str = "claude-3-5-sonnet-latest") -> None:
+    def __init__(self, model: str | None = None) -> None:
         import anthropic  # lazily imported
 
         self._client = anthropic.Anthropic()
-        self._model = model
+        self._model = model or os.environ.get("ANTHROPIC_MODEL", "claude-3-5-sonnet-latest")
 
     def complete(self, messages: list[Message], tools: list[ToolSpec]) -> Completion:
         system_parts = [m.content for m in messages if m.role == "system"]
@@ -132,11 +262,11 @@ class AnthropicClient(LLMClient):
 class OpenAIClient(LLMClient):
     name = "openai"
 
-    def __init__(self, model: str = "gpt-4o") -> None:
+    def __init__(self, model: str | None = None) -> None:
         import openai  # lazily imported
 
         self._client = openai.OpenAI()
-        self._model = model
+        self._model = model or os.environ.get("OPENAI_MODEL", "gpt-4o")
 
     def complete(self, messages: list[Message], tools: list[ToolSpec]) -> Completion:
         api_messages: list[dict[str, Any]] = []
@@ -260,17 +390,26 @@ class MockClient(LLMClient):
 
 def build_client() -> LLMClient:
     """Pick a backend based on environment, preferring real providers."""
+    from .config import load_project_env
+
+    load_project_env()
     forced = os.environ.get("CLICKY_LLM", "").lower()
     if forced == "mock":
         return MockClient()
+    if forced == "gemini" or (not forced and os.environ.get("GEMINI_API_KEY")):
+        return GeminiClient()
     if forced == "anthropic" or (not forced and os.environ.get("ANTHROPIC_API_KEY")):
         try:
             return AnthropicClient()
         except Exception:
-            pass
+            if forced:
+                raise
     if forced == "openai" or (not forced and os.environ.get("OPENAI_API_KEY")):
         try:
             return OpenAIClient()
         except Exception:
-            pass
+            if forced:
+                raise
+    if forced:
+        raise RuntimeError(f"unknown or unavailable CLICKY_LLM backend: {forced}")
     return MockClient()

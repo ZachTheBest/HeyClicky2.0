@@ -13,6 +13,9 @@ Typical flow::
 from __future__ import annotations
 
 import argparse
+import asyncio
+import os
+import socket
 import subprocess
 import sys
 import time
@@ -36,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     sub.add_parser("down", help="stop the daemon")
     sub.add_parser("status", help="show daemon status")
+    sub.add_parser("doctor", help="check whether the local installation can run")
 
     p_spawn = sub.add_parser("spawn", help="start a new background agent")
     p_spawn.add_argument("task", help="natural-language task for the agent")
@@ -47,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     p_logs = sub.add_parser("logs", help="show an agent's activity log")
     p_logs.add_argument("id")
     p_logs.add_argument("--follow", "-f", action="store_true", help="stream new log entries")
+
+    sub.add_parser("workspace", help="print an agent's workspace path").add_argument("id")
 
     sub.add_parser("stop", help="request an agent to stop").add_argument("id")
 
@@ -62,6 +68,9 @@ def main(argv: list[str] | None = None) -> int:
 
 
 def _dispatch(args: argparse.Namespace) -> int:
+    if args.cmd == "doctor":
+        return _cmd_doctor()
+
     if args.cmd == "daemon":
         from .daemon import run
 
@@ -103,12 +112,48 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.cmd == "logs":
         return _cmd_logs(client, args.id, args.follow)
 
+    if args.cmd == "workspace":
+        data = client.request({"cmd": "get", "id": args.id})
+        print(data["workdir"])
+        return 0
+
     if args.cmd == "stop":
         data = client.request({"cmd": "stop", "id": args.id})
         print("stop requested" if data["stopped"] else "agent not found or already finished")
         return 0
 
     return 1
+
+
+def _cmd_doctor() -> int:
+    """Run checks that do not require the daemon or an API key."""
+    from .llm import build_client
+    from .paths import home_dir
+
+    checks: list[tuple[str, bool, str]] = [
+        ("Python", sys.version_info >= (3, 9), sys.version.split()[0]),
+        (
+            "Unix sockets",
+            hasattr(socket, "AF_UNIX") and hasattr(asyncio, "start_unix_server"),
+            sys.platform,
+        ),
+    ]
+    try:
+        home = home_dir()
+        checks.append(("State directory", os.access(home, os.W_OK), str(home)))
+    except OSError as exc:
+        checks.append(("State directory", False, str(exc)))
+    llm = build_client()
+    detail = llm.name
+    if llm.name == "mock":
+        detail += " (offline demo; no API key required)"
+    checks.append(("LLM backend", True, detail))
+
+    failed = False
+    for name, ok, detail in checks:
+        failed |= not ok
+        print(f"{'ok' if ok else 'FAIL':<5} {name:<16} {detail}")
+    return 1 if failed else 0
 
 
 def _cmd_up(concurrency: int) -> int:
