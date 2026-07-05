@@ -1,98 +1,105 @@
 # HeyClicky 2.0
 
-A local daemon that runs **multiple agents in the background at the same time** to
-do things like write code and make plans.
-
-Clicky runs entirely on your machine. A long-lived daemon hosts an orchestrator
-that spawns agents, each working concurrently in its own sandboxed workspace.
-You drive it from a small CLI.
+A local daemon that runs multiple background agents concurrently to write code,
+make plans, and perform general tasks. Clicky runs on Windows, Linux, macOS, and
+WSL.
 
 ## Architecture
 
-```
- CLI  ──unix socket──►  Daemon  ──►  Orchestrator  ──►  Agent (coder)   ─┐
- (clicky ...)                                      ├──►  Agent (planner) ─┤  run
-                                                   └──►  Agent (general) ─┘  concurrently
+```text
+CLI -- local socket --> Daemon --> Orchestrator --> concurrent agents
 ```
 
-- **Daemon** (`clicky daemon`): a background process exposing the orchestrator
-  over a Unix domain socket at `~/.clicky/daemon.sock`.
-- **Orchestrator**: spawns and tracks agents, running them concurrently in worker
-  threads with a bounded concurrency limit.
-- **Agent**: a bounded ReAct-style loop over an LLM and a sandboxed toolbox. Each
-  agent gets its own workspace under `~/.clicky/workspaces/<id>/`.
-- **Tools**: `read_file`, `write_file`, `list_dir`, `run_shell`, `save_plan`,
-  `finish` — all sandboxed to the agent's workspace.
-- **LLM layer**: supports Gemini, Anthropic, and OpenAI, and falls back to an
-  offline **mock** backend so the whole system runs with no API key.
+- **Daemon**: a persistent local process using loopback TCP on Windows or a Unix
+  socket on Linux/macOS.
+- **Orchestrator**: schedules agents with a configurable concurrency limit.
+- **Agent**: a bounded tool-using loop connected to Gemini, OpenAI, Anthropic,
+  or the offline mock backend.
+- **Workspace**: every agent receives a separate output directory.
+- **Tools**: file reading/writing, directory listing, shell execution, plan
+  saving, and task completion. File tools reject paths outside the workspace.
 
-## Install
+## Install on Windows
+
+Open PowerShell in the project directory:
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -e .
+Copy-Item .env.example .env   # skip if .env already exists
+```
+
+Set `GEMINI_API_KEY` in `.env`. WSL is not required.
+
+## Install on Linux, macOS, or WSL
 
 ```bash
-pip install -e .
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+cp .env.example .env         # skip if .env already exists
 ```
 
-## Quickstart (no API key required)
-
-The mock backend lets you see the full pipeline immediately:
+## Quickstart
 
 ```bash
-clicky up                                            # start the background daemon
+clicky doctor
+clicky up
 clicky spawn "build a small CLI todo app" --role coder
-clicky spawn "plan a rewrite of the billing API" --role planner
-clicky list                                          # watch multiple agents run at once
-clicky logs <agent-id> --follow                      # stream one agent's activity
-clicky workspace <agent-id>                          # locate its generated files
-clicky down                                          # stop the daemon
+clicky list
+clicky logs <agent-id> --follow
+clicky workspace <agent-id>
+clicky down
 ```
 
-Outputs land in each agent's workspace, e.g. `~/.clicky/workspaces/<id>/main.py`
-or `PLAN.md`.
+Outputs land under `%USERPROFILE%\.clicky\workspaces\<id>` on Windows and
+`~/.clicky/workspaces/<id>` elsewhere.
 
-## Using Gemini (active provider)
+## Configuration
 
-Copy `.env.example` to `.env`, set `GEMINI_API_KEY`, and leave
-`CLICKY_LLM=gemini`. The ignored `.env` is loaded automatically. The default
-model can be changed with `GEMINI_MODEL`.
+The ignored project `.env` file is loaded automatically:
 
-Never commit `.env`. Temporary keys should be rotated before sharing or
-deploying the project.
+```dotenv
+CLICKY_LLM=gemini
+GEMINI_API_KEY=your-key
+GEMINI_MODEL=gemini-3.5-flash
 
-## Other providers (prepared, not active)
+# Windows transport default; the host is fixed to loopback for safety.
+CLICKY_PORT=8766
+```
 
-Set one of these before `clicky up` and the daemon will use it automatically:
+Never commit `.env`. Copy `.env.example` when setting up another machine.
+
+OpenAI and Anthropic are prepared but inactive while `CLICKY_LLM=gemini`.
+Install their optional SDK only when switching providers:
 
 ```bash
-export ANTHROPIC_API_KEY=...     # pip install -e ".[anthropic]"
-# or
-export OPENAI_API_KEY=...        # pip install -e ".[openai]"
+python -m pip install -e ".[openai]"
+python -m pip install -e ".[anthropic]"
 ```
 
-Force a backend with `CLICKY_LLM=mock|gemini|anthropic|openai`. OpenAI and
-Anthropic placeholders are present in `.env.example` but are unused while
-`CLICKY_LLM=gemini`.
+Available backends: `mock`, `gemini`, `openai`, and `anthropic`.
 
 ## Commands
 
 | Command | Description |
 | --- | --- |
 | `clicky up` | Start the daemon in the background |
-| `clicky daemon` | Run the daemon in the foreground (debug) |
-| `clicky status` | Show daemon pid + active LLM backend |
-| `clicky doctor` | Check Python, sockets, storage, and selected backend |
-| `clicky spawn TASK --role {coder,planner,general}` | Start a background agent |
-| `clicky list` | List all agents and their status |
-| `clicky logs ID [--follow]` | Show / stream an agent's activity log |
-| `clicky workspace ID` | Print an agent's workspace path |
-| `clicky stop ID` | Ask an agent to stop |
+| `clicky daemon` | Run the daemon in the foreground for debugging |
 | `clicky down` | Stop the daemon |
+| `clicky status` | Show daemon PID and active backend |
+| `clicky doctor` | Check Python, transport, storage, and backend |
+| `clicky spawn TASK --role ROLE` | Start an agent |
+| `clicky list` | List agents and statuses |
+| `clicky logs ID --follow` | Stream an agent's log |
+| `clicky workspace ID` | Print an agent's output directory |
+| `clicky stop ID` | Request cooperative cancellation |
 
-## Status
+## Safety status
 
-First draft. Agents, concurrency, persistence, and the CLI/daemon work end to
-end. State is saved after every agent step, and work interrupted by a daemon
-restart is marked stopped. The mock backend demonstrates the pipeline; it is
-not an intelligent model.
+The daemon listens only locally. File tools enforce workspace paths, but
+`run_shell` is not a strong operating-system sandbox: commands run with the
+permissions of the current user. Do not give untrusted users access to Clicky.
 
-See `NEXT_STEPS.md` for the keyless roadmap and the safety work needed before
-treating shell execution as a strong sandbox.
+See `NEXT_STEPS.md` for remaining hardening work.

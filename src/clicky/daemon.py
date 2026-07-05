@@ -1,7 +1,7 @@
 """The background daemon.
 
-Hosts an :class:`~clicky.orchestrator.Orchestrator` behind a Unix-domain-socket
-server. The CLI connects to this socket to spawn agents, query status, stream
+Hosts an :class:`~clicky.orchestrator.Orchestrator` behind a local socket
+server. The CLI connects to it to spawn agents, query status, stream
 logs, and shut things down. The daemon keeps running (and agents keep working)
 after the CLI command that started a task returns.
 """
@@ -17,6 +17,7 @@ from typing import Any
 from . import protocol
 from .orchestrator import Orchestrator
 from .paths import daemon_log_path, pid_path, socket_path
+from .transport import description, tcp_host, tcp_port, uses_unix_socket
 
 log = logging.getLogger("clicky.daemon")
 
@@ -28,15 +29,23 @@ class Daemon:
         self._stop: asyncio.Event | None = None
 
     async def serve(self) -> None:
-        sock = socket_path()
-        if sock.exists():
-            sock.unlink()
+        if uses_unix_socket():
+            sock = socket_path()
+            if sock.exists():
+                sock.unlink()
 
         self._stop = asyncio.Event()
         self.orchestrator.attach_loop()
-        self._server = await asyncio.start_unix_server(self._handle, path=str(sock))
+        if uses_unix_socket():
+            self._server = await asyncio.start_unix_server(
+                self._handle, path=str(socket_path())
+            )
+        else:
+            self._server = await asyncio.start_server(
+                self._handle, host=tcp_host(), port=tcp_port()
+            )
         pid_path().write_text(str(os.getpid()))
-        log.info("daemon listening on %s (llm=%s)", sock, self.orchestrator.llm.name)
+        log.info("daemon listening on %s (llm=%s)", description(), self.orchestrator.llm.name)
 
         loop = asyncio.get_running_loop()
         for s in (signal.SIGINT, signal.SIGTERM):
@@ -53,7 +62,10 @@ class Daemon:
         self._cleanup()
 
     def _cleanup(self) -> None:
-        for path in (socket_path(), pid_path()):
+        paths = [pid_path()]
+        if uses_unix_socket():
+            paths.append(socket_path())
+        for path in paths:
             try:
                 path.unlink()
             except FileNotFoundError:

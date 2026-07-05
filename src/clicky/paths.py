@@ -1,7 +1,7 @@
 """Filesystem locations used by the daemon and CLI.
 
 Everything lives under a single home directory (default: ``~/.clicky``) so the
-daemon, its socket, logs, and per-agent workspaces are easy to find and clean up.
+daemon metadata, logs, and per-agent workspaces are easy to find and clean up.
 """
 
 from __future__ import annotations

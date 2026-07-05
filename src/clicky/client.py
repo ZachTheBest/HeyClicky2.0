@@ -1,4 +1,4 @@
-"""Synchronous client the CLI uses to talk to the daemon over its socket."""
+"""Synchronous client the CLI uses to talk to the local daemon."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from typing import Any
 
 from . import protocol
 from .paths import socket_path
+from .transport import tcp_host, tcp_port, uses_unix_socket
 
 
 class DaemonError(Exception):
@@ -19,7 +20,7 @@ class DaemonClient:
         self._timeout = timeout
 
     def is_running(self) -> bool:
-        if not self._path.exists():
+        if uses_unix_socket() and not self._path.exists():
             return False
         try:
             self.request({"cmd": "ping"})
@@ -28,18 +29,24 @@ class DaemonClient:
             return False
 
     def request(self, payload: dict[str, Any]) -> Any:
-        if not self._path.exists():
-            raise DaemonError("daemon is not running (no socket). Start it with: clicky daemon")
+        if uses_unix_socket() and not self._path.exists():
+            raise DaemonError("daemon is not running (no socket). Start it with: clicky up")
         try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+            if uses_unix_socket():
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                address: Any = str(self._path)
+            else:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                address = (tcp_host(), tcp_port())
+            with sock:
                 sock.settimeout(self._timeout)
-                sock.connect(str(self._path))
+                sock.connect(address)
                 sock.sendall(protocol.encode(payload))
                 data = self._recv_line(sock)
-        except (ConnectionRefusedError, FileNotFoundError):
-            raise DaemonError("could not connect to daemon. Is it running?")
         except socket.timeout:
             raise DaemonError("daemon request timed out")
+        except (ConnectionRefusedError, FileNotFoundError, OSError) as exc:
+            raise DaemonError("could not connect to daemon. Start it with: clicky up") from exc
 
         response = protocol.decode(data)
         if not response.get("ok"):

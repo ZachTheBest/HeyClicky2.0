@@ -8,6 +8,7 @@ from clicky.llm import GeminiClient, Message, MockClient
 from clicky.models import AgentRecord, AgentStatus
 from clicky.store import Store
 from clicky.tools import ToolError, Toolbox
+from clicky.transport import tcp_port
 
 
 class ToolboxTests(unittest.TestCase):
@@ -74,6 +75,17 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(restored.reconcile_interrupted(), 1)
             self.assertEqual(restored.get("agt_test").status, AgentStatus.STOPPED)
             self.assertIn("daemon restarted", restored.get("agt_test").log[-1].text)
+
+
+class TransportTests(unittest.TestCase):
+    def test_rejects_invalid_tcp_port(self):
+        with patch.dict("os.environ", {"CLICKY_PORT": "not-a-port"}):
+            with self.assertRaises(RuntimeError):
+                tcp_port()
+
+    def test_accepts_configured_tcp_port(self):
+        with patch.dict("os.environ", {"CLICKY_PORT": "9876"}):
+            self.assertEqual(tcp_port(), 9876)
 
 
 if __name__ == "__main__":

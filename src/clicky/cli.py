@@ -13,9 +13,7 @@ Typical flow::
 from __future__ import annotations
 
 import argparse
-import asyncio
 import os
-import socket
 import subprocess
 import sys
 import time
@@ -129,14 +127,11 @@ def _cmd_doctor() -> int:
     """Run checks that do not require the daemon or an API key."""
     from .llm import build_client
     from .paths import home_dir
+    from .transport import description
 
     checks: list[tuple[str, bool, str]] = [
         ("Python", sys.version_info >= (3, 9), sys.version.split()[0]),
-        (
-            "Unix sockets",
-            hasattr(socket, "AF_UNIX") and hasattr(asyncio, "start_unix_server"),
-            sys.platform,
-        ),
+        ("Transport", True, description()),
     ]
     try:
         home = home_dir()
