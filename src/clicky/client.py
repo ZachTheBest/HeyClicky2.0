@@ -30,7 +30,7 @@ class DaemonClient:
 
     def request(self, payload: dict[str, Any]) -> Any:
         if uses_unix_socket() and not self._path.exists():
-            raise DaemonError("daemon is not running (no socket). Start it with: clicky up")
+            raise DaemonError("daemon is not running. Start it with: clicky up")
         try:
             if uses_unix_socket():
                 sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

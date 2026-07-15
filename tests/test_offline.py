@@ -9,6 +9,7 @@ from clicky.models import AgentRecord, AgentStatus
 from clicky.orchestrator import Orchestrator
 from clicky.store import Store
 from clicky.tools import ToolError, Toolbox, tool_specs
+from clicky.transport import description, tcp_host, tcp_port, uses_unix_socket
 
 
 class ToolboxTests(unittest.TestCase):
@@ -131,6 +132,27 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(restored.reconcile_interrupted(), 1)
             self.assertEqual(restored.get("agt_test").status, AgentStatus.STOPPED)
             self.assertIn("daemon restarted", restored.get("agt_test").log[-1].text)
+
+
+class TransportTests(unittest.TestCase):
+    def test_tcp_host_is_loopback(self):
+        self.assertEqual(tcp_host(), "127.0.0.1")
+
+    def test_default_port(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(tcp_port(), 8766)
+
+    def test_invalid_port_raises(self):
+        with patch.dict("os.environ", {"CLICKY_PORT": "not-a-port"}, clear=True):
+            with self.assertRaises(RuntimeError):
+                tcp_port()
+
+    def test_description_matches_platform(self):
+        detail = description()
+        if uses_unix_socket():
+            self.assertTrue(detail.startswith("unix:"))
+        else:
+            self.assertTrue(detail.startswith("tcp:127.0.0.1:"))
 
 
 class OrchestratorTests(unittest.TestCase):

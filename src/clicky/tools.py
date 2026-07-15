@@ -36,6 +36,7 @@ ROLE_TOOLS: dict[str, list[str] | None] = {
     "general": None,
 }
 
+
 def shell_enabled() -> bool:
     from .config import load_project_env
 

@@ -20,7 +20,7 @@ backend exercises the daemon, concurrency, persistence, tools, and CLI.
 - [ ] Replace working-directory-only shell isolation with a real OS sandbox or
   container boundary.
 - [ ] Add command policy, output limits, and configurable network access.
-- [ ] Make cancellation terminate active subprocesses.
+- [x] Make cancellation terminate active subprocesses.
 - [ ] Add atomic or database-backed persistence for heavier concurrency.
 - [x] Error when a requested provider is unavailable instead of silently using mock.
 
