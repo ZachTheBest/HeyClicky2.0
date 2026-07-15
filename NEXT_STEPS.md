@@ -10,6 +10,7 @@ backend exercises the daemon, concurrency, persistence, tools, and CLI.
 - [x] Add `clicky doctor` for local environment checks.
 - [x] Add `clicky workspace ID` to locate generated output.
 - [x] Add standard-library tests for the offline execution path.
+- [x] Support native Windows using a loopback-only TCP daemon transport.
 - [ ] Add a local-model backend behind an explicit configuration flag.
 - [ ] Add workspace seeding so an agent can receive a copied project snapshot.
 - [ ] Add artifact inspection and cleanup commands.
