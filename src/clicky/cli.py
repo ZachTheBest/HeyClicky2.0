@@ -21,10 +21,11 @@ import sys
 import time
 from datetime import datetime
 
+from .agent import VALID_ROLES
 from .client import DaemonClient, DaemonError
 from .paths import daemon_log_path
 
-ROLES = ("coder", "planner", "general")
+ROLES = tuple(sorted(VALID_ROLES))
 
 
 def main(argv: list[str] | None = None) -> int:

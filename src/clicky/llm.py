@@ -356,7 +356,7 @@ class MockClient(LLMClient):
             )
             return Completion(
                 text="Drafting a plan.",
-                tool_calls=[ToolCall(id="m1", name="save_plan", arguments={"content": plan})],
+                tool_calls=[ToolCall(id="m_save", name="save_plan", arguments={"content": plan})],
             )
 
         if not is_planner and "write_file" in tool_names and "write_file" not in already_did:
@@ -372,7 +372,7 @@ class MockClient(LLMClient):
                 text="Writing an initial implementation.",
                 tool_calls=[
                     ToolCall(
-                        id="m1",
+                        id="m_write",
                         name="write_file",
                         arguments={"path": "main.py", "content": content},
                     )

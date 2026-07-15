@@ -7,7 +7,9 @@ shell commands run with the workspace as the working directory.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -27,14 +29,38 @@ class ToolResult:
 
 ToolFn = Callable[[dict[str, Any]], ToolResult]
 
+# Tools exposed per role. ``None`` means all tools.
+ROLE_TOOLS: dict[str, list[str] | None] = {
+    "coder": ["read_file", "write_file", "list_dir", "run_shell", "finish"],
+    "planner": ["read_file", "list_dir", "save_plan", "finish"],
+    "general": None,
+}
+
+def shell_enabled() -> bool:
+    from .config import load_project_env
+
+    load_project_env()
+    return os.environ.get("CLICKY_ALLOW_SHELL", "").strip().lower() in ("1", "true", "yes")
+
 
 class Toolbox:
     """Holds the tool implementations bound to a single agent's sandbox."""
 
-    def __init__(self, workdir: Path, *, shell_timeout: int = 60) -> None:
+    def __init__(
+        self,
+        workdir: Path,
+        *,
+        role: str = "general",
+        shell_timeout: int = 60,
+    ) -> None:
         self.workdir = workdir.resolve()
         self.shell_timeout = shell_timeout
-        self._fns: dict[str, ToolFn] = {
+        self._shell_enabled = shell_enabled()
+        self._active_proc: subprocess.Popen[str] | None = None
+        self._proc_lock = threading.Lock()
+
+        allowed = ROLE_TOOLS.get(role)
+        all_fns: dict[str, ToolFn] = {
             "read_file": self._read_file,
             "write_file": self._write_file,
             "list_dir": self._list_dir,
@@ -42,6 +68,10 @@ class Toolbox:
             "save_plan": self._save_plan,
             "finish": self._finish,
         }
+        if allowed is None:
+            self._fns = all_fns
+        else:
+            self._fns = {name: all_fns[name] for name in allowed if name in all_fns}
 
     # -- dispatch ---------------------------------------------------------- #
     def names(self) -> list[str]:
@@ -52,6 +82,16 @@ class Toolbox:
         if fn is None:
             raise ToolError(f"unknown tool: {name}")
         return fn(arguments or {})
+
+    def cancel_active(self) -> None:
+        with self._proc_lock:
+            proc = self._active_proc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                proc.kill()
 
     # -- helpers ----------------------------------------------------------- #
     def _resolve(self, rel: str) -> Path:
@@ -88,19 +128,34 @@ class Toolbox:
         return ToolResult(output="\n".join(entries) or "(empty)")
 
     def _run_shell(self, args: dict[str, Any]) -> ToolResult:
-        command = _require(args, "command")
-        try:
-            proc = subprocess.run(
-                command,
-                shell=True,
-                cwd=str(self.workdir),
-                capture_output=True,
-                text=True,
-                timeout=self.shell_timeout,
+        if not self._shell_enabled:
+            raise ToolError(
+                "run_shell is disabled for safety; set CLICKY_ALLOW_SHELL=1 to enable"
             )
-        except subprocess.TimeoutExpired:
-            raise ToolError(f"command timed out after {self.shell_timeout}s")
-        out = (proc.stdout or "") + (proc.stderr or "")
+        command = _require(args, "command")
+        proc = subprocess.Popen(
+            command,
+            shell=True,
+            cwd=str(self.workdir),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        with self._proc_lock:
+            self._active_proc = proc
+        try:
+            try:
+                stdout, stderr = proc.communicate(timeout=self.shell_timeout)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.communicate()
+                raise ToolError(f"command timed out after {self.shell_timeout}s")
+        finally:
+            with self._proc_lock:
+                if self._active_proc is proc:
+                    self._active_proc = None
+
+        out = (stdout or "") + (stderr or "")
         if len(out) > 20_000:
             out = out[:20_000] + "\n... [truncated]"
         return ToolResult(output=f"exit={proc.returncode}\n{out}".strip())
@@ -123,63 +178,70 @@ def _require(args: dict[str, Any], key: str) -> str:
     return str(value)
 
 
-def tool_specs() -> list[ToolSpec]:
-    """JSON-schema descriptions handed to the LLM."""
-    return [
-        ToolSpec(
-            name="read_file",
-            description="Read a UTF-8 text file from the workspace.",
-            parameters={
-                "type": "object",
-                "properties": {"path": {"type": "string"}},
-                "required": ["path"],
+_ALL_TOOL_SPECS: list[ToolSpec] = [
+    ToolSpec(
+        name="read_file",
+        description="Read a UTF-8 text file from the workspace.",
+        parameters={
+            "type": "object",
+            "properties": {"path": {"type": "string"}},
+            "required": ["path"],
+        },
+    ),
+    ToolSpec(
+        name="write_file",
+        description="Create or overwrite a text file in the workspace.",
+        parameters={
+            "type": "object",
+            "properties": {
+                "path": {"type": "string"},
+                "content": {"type": "string"},
             },
-        ),
-        ToolSpec(
-            name="write_file",
-            description="Create or overwrite a text file in the workspace.",
-            parameters={
-                "type": "object",
-                "properties": {
-                    "path": {"type": "string"},
-                    "content": {"type": "string"},
-                },
-                "required": ["path", "content"],
-            },
-        ),
-        ToolSpec(
-            name="list_dir",
-            description="List the contents of a directory in the workspace.",
-            parameters={
-                "type": "object",
-                "properties": {"path": {"type": "string", "default": "."}},
-            },
-        ),
-        ToolSpec(
-            name="run_shell",
-            description="Run a shell command with the workspace as the working directory.",
-            parameters={
-                "type": "object",
-                "properties": {"command": {"type": "string"}},
-                "required": ["command"],
-            },
-        ),
-        ToolSpec(
-            name="save_plan",
-            description="Save a markdown plan to PLAN.md in the workspace.",
-            parameters={
-                "type": "object",
-                "properties": {"content": {"type": "string"}},
-                "required": ["content"],
-            },
-        ),
-        ToolSpec(
-            name="finish",
-            description="Finish the task and report a short summary of what was done.",
-            parameters={
-                "type": "object",
-                "properties": {"summary": {"type": "string"}},
-                "required": ["summary"],
-            },
-        ),
-    ]
+            "required": ["path", "content"],
+        },
+    ),
+    ToolSpec(
+        name="list_dir",
+        description="List the contents of a directory in the workspace.",
+        parameters={
+            "type": "object",
+            "properties": {"path": {"type": "string", "default": "."}},
+        },
+    ),
+    ToolSpec(
+        name="run_shell",
+        description="Run a shell command with the workspace as the working directory.",
+        parameters={
+            "type": "object",
+            "properties": {"command": {"type": "string"}},
+            "required": ["command"],
+        },
+    ),
+    ToolSpec(
+        name="save_plan",
+        description="Save a markdown plan to PLAN.md in the workspace.",
+        parameters={
+            "type": "object",
+            "properties": {"content": {"type": "string"}},
+            "required": ["content"],
+        },
+    ),
+    ToolSpec(
+        name="finish",
+        description="Finish the task and report a short summary of what was done.",
+        parameters={
+            "type": "object",
+            "properties": {"summary": {"type": "string"}},
+            "required": ["summary"],
+        },
+    ),
+]
+
+
+def tool_specs(role: str = "general") -> list[ToolSpec]:
+    """JSON-schema descriptions handed to the LLM, filtered by agent role."""
+    allowed = ROLE_TOOLS.get(role)
+    if allowed is None:
+        return list(_ALL_TOOL_SPECS)
+    names = set(allowed)
+    return [spec for spec in _ALL_TOOL_SPECS if spec.name in names]

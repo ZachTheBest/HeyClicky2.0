@@ -85,11 +85,14 @@ class Daemon:
             task = request.get("task", "").strip()
             if not task:
                 return protocol.err("task is required")
-            record = orch.spawn(
-                task=task,
-                role=request.get("role", "general"),
-                max_steps=int(request.get("max_steps", 12)),
-            )
+            try:
+                record = orch.spawn(
+                    task=task,
+                    role=request.get("role", "general"),
+                    max_steps=int(request.get("max_steps", 12)),
+                )
+            except ValueError as exc:
+                return protocol.err(str(exc))
             return protocol.ok(record.to_dict())
 
         if cmd == "list":

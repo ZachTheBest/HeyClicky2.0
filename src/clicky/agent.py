@@ -17,22 +17,46 @@ from .tools import Toolbox, ToolError, tool_specs
 
 UpdateFn = Callable[[AgentRecord], None]
 
+VALID_ROLES = frozenset({"coder", "planner", "general"})
+
 ROLE_PROMPTS = {
     "coder": (
-        "You are a coding agent. You write, edit, and run code to accomplish the task. "
-        "Work in small steps. Prefer creating real, runnable files in the workspace. "
-        "When the task is complete, call the finish tool with a concise summary."
+        "You are a skilled coding agent working autonomously in an isolated workspace.\n"
+        "Your job is to write, edit, and verify code that accomplishes the user's task.\n\n"
+        "Approach:\n"
+        "1. List the workspace first to see what already exists.\n"
+        "2. Break the task into small, testable steps.\n"
+        "3. Create or edit files incrementally; prefer real, runnable code over stubs.\n"
+        "4. Run commands to test, lint, or execute your work when helpful.\n"
+        "5. Read files before editing them so you do not overwrite useful work.\n"
+        "6. When the task is fully complete, call the finish tool with a concise summary "
+        "of what you built and how to run it."
     ),
     "planner": (
-        "You are a planning agent. You think through the task and produce a clear, "
-        "actionable plan. Use the save_plan tool to record the plan as markdown, then "
-        "call the finish tool with a concise summary."
+        "You are a planning agent. Your job is to think through the task and produce a "
+        "clear, actionable plan — not to implement it.\n\n"
+        "Approach:\n"
+        "1. List the workspace to understand the starting point.\n"
+        "2. Break the task into ordered, verifiable steps a coder could follow.\n"
+        "3. Note risks, dependencies, and open questions.\n"
+        "4. Use the save_plan tool to record the plan as markdown in PLAN.md.\n"
+        "5. Call the finish tool with a concise summary of the plan and next actions."
     ),
     "general": (
         "You are a capable autonomous agent. Use the available tools to accomplish the "
-        "task in small steps, then call the finish tool with a concise summary."
+        "task in small, deliberate steps.\n\n"
+        "Approach:\n"
+        "1. Inspect the workspace before making changes.\n"
+        "2. Prefer incremental progress over large risky edits.\n"
+        "3. Verify your work when possible (read back files, run commands).\n"
+        "4. When the task is complete, call the finish tool with a concise summary."
     ),
 }
+
+_FINISH_REMINDER = (
+    "You must call a tool to continue. When the task is complete, call the finish "
+    "tool with a concise summary of what was done."
+)
 
 
 def system_prompt(role: str) -> str:
@@ -43,7 +67,8 @@ def system_prompt(role: str) -> str:
         "Guidelines:\n"
         "- You operate in an isolated workspace directory; all file paths are relative to it.\n"
         "- Take one or a few tool actions per step.\n"
-        "- Always end by calling the finish tool."
+        "- Do not end with plain text alone; always call the finish tool when done.\n"
+        "- If a tool fails, read the error, adjust, and try again."
     )
 
 
@@ -57,22 +82,30 @@ class Agent:
         self.record = record
         self.llm = llm
         self.on_update = on_update or (lambda _r: None)
-        self.toolbox = Toolbox(Path(record.workdir))
+        self.toolbox = Toolbox(Path(record.workdir), role=record.role)
         self.stop_event = threading.Event()
 
     def request_stop(self) -> None:
         self.stop_event.set()
+        self.toolbox.cancel_active()
 
     def _emit(self, kind: str, text: str) -> None:
         self.record.add_log(kind, text)
         self.on_update(self.record)
+
+    def _stop_if_requested(self, rec: AgentRecord) -> bool:
+        if self.stop_event.is_set():
+            rec.set_status(AgentStatus.STOPPED)
+            self._emit("info", "Agent stopped by request.")
+            return True
+        return False
 
     def run(self) -> AgentRecord:
         rec = self.record
         rec.set_status(AgentStatus.RUNNING)
         self._emit("info", f"Agent {rec.id} ({rec.role}) started: {rec.task}")
 
-        specs = tool_specs()
+        specs = tool_specs(rec.role)
         messages: list[Message] = [
             Message(role="system", content=system_prompt(rec.role)),
             Message(role="user", content=rec.task),
@@ -80,22 +113,28 @@ class Agent:
 
         try:
             while rec.steps < rec.max_steps:
-                if self.stop_event.is_set():
-                    rec.set_status(AgentStatus.STOPPED)
-                    self._emit("info", "Agent stopped by request.")
+                if self._stop_if_requested(rec):
                     return rec
 
                 rec.steps += 1
                 completion: Completion = self.llm.complete(messages, specs)
 
+                if self._stop_if_requested(rec):
+                    return rec
+
                 if completion.text:
                     self._emit("thought", completion.text)
 
                 if not completion.tool_calls:
-                    # No tool call: treat any final text as the result.
-                    rec.result = completion.text or "(no output)"
-                    rec.set_status(AgentStatus.DONE)
-                    self._emit("result", rec.result)
+                    messages.append(Message(role="assistant", content=completion.text))
+                    remaining = rec.max_steps - rec.steps
+                    if remaining > 0:
+                        self._emit("info", "Model returned text without a tool call; prompting again.")
+                        messages.append(Message(role="user", content=_FINISH_REMINDER))
+                        continue
+                    rec.set_status(AgentStatus.FAILED)
+                    rec.error = "reached max steps without calling the finish tool"
+                    self._emit("error", rec.error)
                     return rec
 
                 messages.append(
@@ -103,6 +142,9 @@ class Agent:
                 )
 
                 for call in completion.tool_calls:
+                    if self._stop_if_requested(rec):
+                        return rec
+
                     self._emit("tool", f"{call.name}({_short_args(call.arguments)})")
                     try:
                         result = self.toolbox.call(call.name, call.arguments)

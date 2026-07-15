@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
-from .agent import Agent
+from .agent import VALID_ROLES, Agent
 from .llm import LLMClient, build_client
 from .models import AgentRecord, AgentStatus, new_id
 from .paths import agent_workspace
@@ -25,11 +26,14 @@ class Orchestrator:
         store: Store | None = None,
         llm: LLMClient | None = None,
         max_concurrency: int = 4,
+        save_interval: float = 2.0,
     ) -> None:
         self.store = store or Store()
         self.store.reconcile_interrupted()
         self.llm = llm or build_client()
         self.max_concurrency = max_concurrency
+        self._save_interval = save_interval
+        self._last_save = 0.0
         self._sem: asyncio.Semaphore | None = None
         self._tasks: dict[str, asyncio.Task] = {}
         self._agents: dict[str, Agent] = {}
@@ -42,6 +46,11 @@ class Orchestrator:
 
     # -- public API -------------------------------------------------------- #
     def spawn(self, task: str, role: str = "general", max_steps: int = 12) -> AgentRecord:
+        if role not in VALID_ROLES:
+            raise ValueError(f"unknown role: {role!r} (expected one of {sorted(VALID_ROLES)})")
+        if max_steps < 1:
+            raise ValueError("max_steps must be at least 1")
+
         record = AgentRecord(id=new_id(), role=role, task=task, max_steps=max_steps)
         record.workdir = str(agent_workspace(record.id))
         self.store.put(record)
@@ -76,9 +85,11 @@ class Orchestrator:
 
     # -- internals --------------------------------------------------------- #
     def _on_update(self, record: AgentRecord) -> None:
-        # Persist each step so logs survive an unexpected daemon exit.
         self.store.put(record)
-        self.store.save()
+        now = time.time()
+        if record.status.is_terminal or now - self._last_save >= self._save_interval:
+            self.store.save()
+            self._last_save = now
 
     async def _run_agent(self, agent: Agent) -> None:
         record = agent.record
@@ -96,4 +107,5 @@ class Orchestrator:
         self.store.put(record)
         self.store.save()
         self._agents.pop(record.id, None)
+        self._tasks.pop(record.id, None)
         log.info("agent %s finished: %s", record.id, record.status.value)

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import threading
 from pathlib import Path
 
 from .models import AgentRecord, AgentStatus
 from .paths import state_path
+
+log = logging.getLogger("clicky.store")
 
 
 class Store:
@@ -28,7 +31,11 @@ class Store:
             return
         try:
             raw = json.loads(self._path.read_text())
-        except (json.JSONDecodeError, OSError):
+        except json.JSONDecodeError as exc:
+            log.warning("ignoring corrupt state file %s: %s", self._path, exc)
+            return
+        except OSError as exc:
+            log.warning("could not read state file %s: %s", self._path, exc)
             return
         for item in raw.get("agents", []):
             rec = AgentRecord.from_dict(item)
