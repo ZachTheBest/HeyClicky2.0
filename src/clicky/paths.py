@@ -35,7 +35,10 @@ def state_path() -> Path:
 
 
 def workspaces_dir() -> Path:
-    d = home_dir() / "workspaces"
+    """Visible per-run output directory inside the Clicky project."""
+    override = os.environ.get("CLICKY_RUNS_DIR")
+    project_root = Path(__file__).resolve().parents[2]
+    d = Path(override).expanduser() if override else project_root / "runs"
     d.mkdir(parents=True, exist_ok=True)
     return d
 

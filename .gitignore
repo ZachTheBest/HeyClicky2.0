@@ -9,3 +9,4 @@ venv/
 .clicky-test/
 .clicky-win-test/
 .env
+runs/

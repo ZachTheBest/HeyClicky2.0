@@ -46,6 +46,7 @@ cp .env.example .env         # skip if .env already exists
 ```bash
 clicky doctor
 clicky up
+clicky ui
 clicky spawn "build a small CLI todo app" --role coder
 clicky list
 clicky logs <agent-id> --follow
@@ -53,8 +54,9 @@ clicky workspace <agent-id>
 clicky down
 ```
 
-Outputs land under `%USERPROFILE%\.clicky\workspaces\<id>` on Windows and
-`~/.clicky/workspaces/<id>` elsewhere.
+Outputs land in the visible project directory `runs/<id>`. Every agent run gets
+its own isolated folder so generated files from different runs never overwrite
+one another.
 
 ## Configuration
 
@@ -81,6 +83,34 @@ python -m pip install -e ".[anthropic]"
 
 Available backends: `mock`, `gemini`, `openai`, and `anthropic`.
 
+## Desktop UI and voice control
+
+Open the dashboard with:
+
+```bash
+clicky ui
+```
+
+The dashboard starts the local daemon when needed and lets you create, monitor,
+inspect, and stop agents. Voice control is optional:
+
+```bash
+python -m pip install -e ".[voice]"
+clicky ui
+```
+
+Say **“Clicky”** followed by a command, for example:
+
+- “Clicky, start a coder agent to build a calculator”
+- “Clicky, list agents”
+- “Clicky, stop agent agt_1234”
+- “Clicky, voice off”
+
+On Windows, Clicky falls back to the built-in System.Speech recognizer when the
+optional Python voice packages are unavailable. Speech recognition uses the
+default microphone. The dashboard still works normally if no recognizer exists.
+Use `clicky ui --no-voice` to start without listening.
+
 ## Commands
 
 | Command | Description |
@@ -90,6 +120,7 @@ Available backends: `mock`, `gemini`, `openai`, and `anthropic`.
 | `clicky down` | Stop the daemon |
 | `clicky status` | Show daemon PID and active backend |
 | `clicky doctor` | Check Python, transport, storage, and backend |
+| `clicky ui` | Open the desktop dashboard with optional voice control |
 | `clicky spawn TASK --role ROLE` | Start an agent |
 | `clicky list` | List agents and statuses |
 | `clicky logs ID --follow` | Stream an agent's log |

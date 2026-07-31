@@ -39,6 +39,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("down", help="stop the daemon")
     sub.add_parser("status", help="show daemon status")
     sub.add_parser("doctor", help="check whether the local installation can run")
+    p_ui = sub.add_parser("ui", help="open the desktop dashboard")
+    p_ui.add_argument("--no-voice", action="store_true", help="disable voice controls")
 
     p_spawn = sub.add_parser("spawn", help="start a new background agent")
     p_spawn.add_argument("task", help="natural-language task for the agent")
@@ -78,6 +80,11 @@ def _dispatch(args: argparse.Namespace) -> int:
 
     if args.cmd == "up":
         return _cmd_up(args.concurrency)
+
+    if args.cmd == "ui":
+        from .gui import run
+
+        return run(voice_enabled=not args.no_voice)
 
     client = DaemonClient()
 

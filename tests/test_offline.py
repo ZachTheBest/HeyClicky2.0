@@ -10,6 +10,7 @@ from clicky.orchestrator import Orchestrator
 from clicky.store import Store
 from clicky.tools import ToolError, Toolbox, tool_specs
 from clicky.transport import description, tcp_host, tcp_port, uses_unix_socket
+from clicky.voice import VoiceCommand, parse_command
 
 
 class ToolboxTests(unittest.TestCase):
@@ -166,6 +167,31 @@ class OrchestratorTests(unittest.TestCase):
 
     def test_valid_roles_match_cli(self):
         self.assertEqual(VALID_ROLES, frozenset({"coder", "planner", "general"}))
+
+
+class VoiceCommandTests(unittest.TestCase):
+    def test_requires_wake_word(self):
+        self.assertIsNone(parse_command("start an agent to write tests"))
+
+    def test_parses_role_and_task(self):
+        self.assertEqual(
+            parse_command("Hey Clicky, start a coder agent to write tests"),
+            VoiceCommand("spawn", "write tests", "coder"),
+        )
+
+    def test_parses_dashboard_commands(self):
+        self.assertEqual(parse_command("Clicky list agents"), VoiceCommand("list"))
+        self.assertEqual(
+            parse_command("Clicky stop agent agt_1234"),
+            VoiceCommand("stop", "agt_1234"),
+        )
+
+    def test_standalone_wake_word_can_prefix_followup(self):
+        self.assertEqual(parse_command("Clicky"), VoiceCommand("await_command"))
+        self.assertEqual(
+            parse_command("Clicky start a planner to design the API"),
+            VoiceCommand("spawn", "design the api", "planner"),
+        )
 
 
 if __name__ == "__main__":
