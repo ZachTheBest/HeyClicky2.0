@@ -1,8 +1,8 @@
 # HeyClicky 2.0
 
-A local daemon that runs multiple background agents concurrently to write code,
-make plans, and perform general tasks. Clicky runs on Windows, Linux, macOS, and
-WSL.
+Run several coding and planning agents at once from a desktop dashboard or
+terminal. Each agent writes to its own folder under `runs/`. Clicky runs
+natively on Windows, Linux, macOS, and WSL.
 
 ## Architecture
 
@@ -21,42 +21,86 @@ CLI -- local socket --> Daemon --> Orchestrator --> concurrent agents
 
 ## Install on Windows
 
-Open PowerShell in the project directory:
+Use Python 3.9 or newer. Open PowerShell in the folder containing
+`pyproject.toml`. If you already cloned the repository, skip the first two lines.
 
 ```powershell
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e .
-Copy-Item .env.example .env   # skip if .env already exists
+git clone https://github.com/ZachTheBest/HeyClicky2.0.git
+Set-Location HeyClicky2.0
+python --version
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -e .
+.\.venv\Scripts\python.exe -m clicky doctor
 ```
 
-Set `GEMINI_API_KEY` in `.env`. WSL is not required.
+These commands work without the `py` launcher or WSL. To use the shorter
+`clicky` commands below, run `.\.venv\Scripts\Activate.ps1` in each new
+PowerShell session. If activation is blocked, replace `clicky` with
+`.\.venv\Scripts\python.exe -m clicky` from the project folder.
 
 ## Install on Linux, macOS, or WSL
+
+From the project folder, run the following commands in Bash.
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e .
-cp .env.example .env         # skip if .env already exists
 ```
 
-## Quickstart
+## Choose a backend
+
+For an offline demo, set `$env:CLICKY_LLM = "mock"` in PowerShell or
+`export CLICKY_LLM=mock` in Bash before starting Clicky. A mock coder writes
+a sample `main.py` and a mock planner writes a template `PLAN.md`.
+
+For Gemini, create the local configuration once in PowerShell.
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+```
+
+In Bash, use `cp -n .env.example .env` and open `.env` in your editor.
+Set `CLICKY_LLM=gemini` and paste your key after `GEMINI_API_KEY=`.
+Save the file and keep it out of Git. Shell variables take precedence over
+`.env`. After a mock demo, run `clicky down`, open a fresh terminal, and
+activate the environment again before starting Gemini.
+
+## Run your first agent
+
+For the desktop dashboard, run `clicky ui --no-voice`. The dashboard uses
+Tkinter and starts the daemon if needed. For a terminal-only run, use the
+following commands from the project folder.
 
 ```bash
 clicky doctor
 clicky up
-clicky ui
+clicky status
 clicky spawn "build a small CLI todo app" --role coder
 clicky list
-clicky logs <agent-id> --follow
-clicky workspace <agent-id>
+```
+
+Check the active backend in `clicky status`. Replace `agt_12345678` below
+with the ID printed by `clicky spawn`. Wait for the agent to finish before
+stopping the daemon.
+
+```sh
+clicky logs agt_12345678 --follow
+clicky workspace agt_12345678
 clicky down
 ```
 
 Outputs land in the visible project directory `runs/<id>`. Every agent run gets
 its own isolated folder so generated files from different runs never overwrite
-one another.
+one another. Use `--role planner` for a plan or `--role general` for a
+general task. Run `deactivate` to leave an activated Python environment.
+
+## Run the offline tests
+
+From the repository root with the virtual environment active, run
+`python -m unittest discover -s tests -v`. If Python cannot find `tests`,
+check that your current folder contains both `tests` and `src`.
 
 ## Configuration
 
@@ -108,7 +152,8 @@ Say **“Clicky”** followed by a command, for example:
 
 On Windows, Clicky falls back to the built-in System.Speech recognizer when the
 optional Python voice packages are unavailable. Speech recognition uses the
-default microphone. The dashboard still works normally if no recognizer exists.
+default microphone. The Python recognizer sends audio to Google for transcription.
+The dashboard still works normally if no recognizer exists.
 Use `clicky ui --no-voice` to start without listening.
 
 ## Commands
@@ -129,8 +174,11 @@ Use `clicky ui --no-voice` to start without listening.
 
 ## Safety status
 
-The daemon listens only locally. File tools enforce workspace paths, but
-`run_shell` is not a strong operating-system sandbox: commands run with the
-permissions of the current user. Do not give untrusted users access to Clicky.
+The daemon listens locally. Cloud backends receive task text and tool results.
+File tools restrict paths to the agent workspace. Shell execution is disabled
+by default. Setting `CLICKY_ALLOW_SHELL=1` lets coder and general agents
+run commands with your account's permissions, including access outside the
+workspace. Enable it only for trusted tasks. Restart the daemon after changing
+configuration.
 
 See `NEXT_STEPS.md` for remaining hardening work.
